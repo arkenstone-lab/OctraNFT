@@ -17,17 +17,9 @@ This contract is currently under verification.
 
 ## Quick Start
 
-### Compile
-
-```bash
-curl -X POST https://devnet-rpc.octra.net/compile \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","method":"compile","params":{"code":"<.aml source>"},"id":1}'
-```
-
 ### Deploy
 
-Use the Octra webcli Dev Tools to deploy with constructor parameters:
+Compile and deploy via the Octra webcli Dev Tools with constructor parameters:
 
 | Parameter | Type | Description |
 |---|---|---|
