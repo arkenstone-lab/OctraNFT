@@ -1,0 +1,341 @@
+contract OctraNFT {
+  state {
+    name: string
+    symbol: string
+    admin: address
+    paused: int
+
+    owner_of: map[int]address
+    token_uri: map[int]string
+    total_supply: int
+    next_token_id: int
+
+    balance_of: map[address]int
+
+    approved: map[int]address
+    approved_all: map[string]int
+
+    token_by_index: map[int]int
+    token_index: map[int]int
+    owner_tokens: map[string]int
+    owner_token_index: map[int]int
+
+    royalty_receiver: map[int]address
+    royalty_bps: map[int]int
+    default_royalty_receiver: address
+    default_royalty_bps: int
+  }
+
+  event Transfer(from: address, to: address, token_id: int)
+  event Approval(owner: address, approved: address, token_id: int)
+  event ApprovalForAll(owner: address, operator: address, approved: int)
+  event Paused(account: address)
+  event Unpaused(account: address)
+
+  constructor(col_name: string, col_symbol: string) {
+    self.admin = caller
+    self.name = col_name
+    self.symbol = col_symbol
+    self.paused = 0
+    self.total_supply = 0
+    self.next_token_id = 1
+    self.default_royalty_bps = 0
+  }
+
+  // ── Helpers ──
+
+  fn _require_admin() {
+    require(caller == self.admin, "not admin")
+  }
+
+  fn _require_not_paused() {
+    require(self.paused == 0, "paused")
+  }
+
+  fn _require_token_exists(token_id: int) {
+    require(self.owner_of[token_id] != "", "token not found")
+  }
+
+  fn _is_authorized(owner: address, token_id: int): int {
+    if caller == owner {
+      return 1
+    }
+    if caller == self.approved[token_id] {
+      return 1
+    }
+    let key = concat(to_string(owner), concat(":", to_string(caller)))
+    if self.approved_all[key] == 1 {
+      return 1
+    }
+    return 0
+  }
+
+  // ── Core Write ──
+
+  fn mint(to: address, uri: string) {
+    _require_admin()
+    _require_not_paused()
+    require(to != "", "mint to zero")
+
+    let id = self.next_token_id
+    self.owner_of[id] = to
+    self.token_uri[id] = uri
+
+    // global enum: append
+    let gi = self.total_supply
+    self.token_by_index[gi] = id
+    self.token_index[id] = gi
+
+    // owner enum: append
+    let oi = self.balance_of[to]
+    let okey = concat(to_string(to), concat(":", to_string(oi)))
+    self.owner_tokens[okey] = id
+    self.owner_token_index[id] = oi
+
+    self.balance_of[to] = self.balance_of[to] + 1
+    self.total_supply = self.total_supply + 1
+    self.next_token_id = id + 1
+
+    emit Transfer("", to, id)
+  }
+
+  fn mint_with_royalty(to: address, uri: string, royalty_to: address, rbps: int) {
+    _require_admin()
+    _require_not_paused()
+    require(to != "", "mint to zero")
+    require(rbps >= 0, "bad bps")
+    require(rbps <= 10000, "bps too high")
+
+    let id = self.next_token_id
+    self.owner_of[id] = to
+    self.token_uri[id] = uri
+    self.royalty_receiver[id] = royalty_to
+    self.royalty_bps[id] = rbps
+
+    // global enum: append
+    let gi = self.total_supply
+    self.token_by_index[gi] = id
+    self.token_index[id] = gi
+
+    // owner enum: append
+    let oi = self.balance_of[to]
+    let okey = concat(to_string(to), concat(":", to_string(oi)))
+    self.owner_tokens[okey] = id
+    self.owner_token_index[id] = oi
+
+    self.balance_of[to] = self.balance_of[to] + 1
+    self.total_supply = self.total_supply + 1
+    self.next_token_id = id + 1
+
+    emit Transfer("", to, id)
+  }
+
+  fn burn(token_id: int) {
+    _require_not_paused()
+    _require_token_exists(token_id)
+    let owner = self.owner_of[token_id]
+    require(_is_authorized(owner, token_id) == 1, "not authorized")
+
+    self.approved[token_id] = ""
+
+    // owner enum: swap-and-pop
+    let ol = self.balance_of[owner] - 1
+    let oti = self.owner_token_index[token_id]
+    let olk = concat(to_string(owner), concat(":", to_string(ol)))
+    let olt = self.owner_tokens[olk]
+    let otk = concat(to_string(owner), concat(":", to_string(oti)))
+    self.owner_tokens[otk] = olt
+    self.owner_token_index[olt] = oti
+    self.owner_tokens[olk] = 0
+    self.owner_token_index[token_id] = 0
+
+    // global enum: swap-and-pop
+    let gl = self.total_supply - 1
+    let gti = self.token_index[token_id]
+    let glt = self.token_by_index[gl]
+    self.token_by_index[gti] = glt
+    self.token_index[glt] = gti
+    self.token_by_index[gl] = 0
+    self.token_index[token_id] = 0
+
+    self.balance_of[owner] = self.balance_of[owner] - 1
+    self.total_supply = self.total_supply - 1
+
+    self.owner_of[token_id] = ""
+    self.token_uri[token_id] = ""
+
+    emit Transfer(owner, "", token_id)
+  }
+
+  fn transfer_from(from: address, to: address, token_id: int) {
+    _require_not_paused()
+    _require_token_exists(token_id)
+    require(to != "", "transfer to zero")
+    let owner = self.owner_of[token_id]
+    require(owner == from, "not owner")
+    require(_is_authorized(owner, token_id) == 1, "not authorized")
+
+    self.approved[token_id] = ""
+    self.owner_of[token_id] = to
+
+    if from != to {
+      // from owner enum: swap-and-pop
+      let fl = self.balance_of[from] - 1
+      let fti = self.owner_token_index[token_id]
+      let flk = concat(to_string(from), concat(":", to_string(fl)))
+      let flt = self.owner_tokens[flk]
+      let ftk = concat(to_string(from), concat(":", to_string(fti)))
+      self.owner_tokens[ftk] = flt
+      self.owner_token_index[flt] = fti
+      self.owner_tokens[flk] = 0
+      self.owner_token_index[token_id] = 0
+
+      // to owner enum: append
+      let ti = self.balance_of[to]
+      let tkey = concat(to_string(to), concat(":", to_string(ti)))
+      self.owner_tokens[tkey] = token_id
+      self.owner_token_index[token_id] = ti
+
+      self.balance_of[from] = self.balance_of[from] - 1
+      self.balance_of[to] = self.balance_of[to] + 1
+    }
+
+    emit Transfer(from, to, token_id)
+  }
+
+  fn approve(to: address, token_id: int) {
+    _require_not_paused()
+    _require_token_exists(token_id)
+    let owner = self.owner_of[token_id]
+    let auth = 0
+    if caller == owner {
+      auth = 1
+    }
+    let akey = concat(to_string(owner), concat(":", to_string(caller)))
+    if self.approved_all[akey] == 1 {
+      auth = 1
+    }
+    require(auth == 1, "not authorized")
+    self.approved[token_id] = to
+    emit Approval(owner, to, token_id)
+  }
+
+  fn set_approval_for_all(operator: address, is_approved: int) {
+    _require_not_paused()
+    require(operator != caller, "approve to self")
+    let key = concat(to_string(caller), concat(":", to_string(operator)))
+    self.approved_all[key] = is_approved
+    emit ApprovalForAll(caller, operator, is_approved)
+  }
+
+  // ── Admin ──
+
+  fn pause() {
+    _require_admin()
+    self.paused = 1
+    emit Paused(caller)
+  }
+
+  fn unpause() {
+    _require_admin()
+    self.paused = 0
+    emit Unpaused(caller)
+  }
+
+  fn transfer_admin(new_admin: address) {
+    _require_admin()
+    require(new_admin != "", "zero address")
+    self.admin = new_admin
+  }
+
+  fn set_default_royalty(receiver: address, bps: int) {
+    _require_admin()
+    require(bps >= 0, "bad bps")
+    require(bps <= 10000, "bps too high")
+    self.default_royalty_receiver = receiver
+    self.default_royalty_bps = bps
+  }
+
+  // ── Core View ──
+
+  view fn name(): string {
+    return self.name
+  }
+
+  view fn symbol(): string {
+    return self.symbol
+  }
+
+  view fn total_supply(): int {
+    return self.total_supply
+  }
+
+  view fn owner_of(token_id: int): address {
+    _require_token_exists(token_id)
+    return self.owner_of[token_id]
+  }
+
+  view fn balance_of(addr: address): int {
+    return self.balance_of[addr]
+  }
+
+  view fn token_uri(token_id: int): string {
+    _require_token_exists(token_id)
+    return self.token_uri[token_id]
+  }
+
+  view fn get_approved(token_id: int): address {
+    _require_token_exists(token_id)
+    return self.approved[token_id]
+  }
+
+  view fn is_approved_for_all(owner: address, operator: address): int {
+    let key = concat(to_string(owner), concat(":", to_string(operator)))
+    return self.approved_all[key]
+  }
+
+  // ── Enumeration View ──
+
+  view fn token_by_index(index: int): int {
+    require(index >= 0, "bad index")
+    require(index < self.total_supply, "index out of bounds")
+    return self.token_by_index[index]
+  }
+
+  view fn token_of_owner_by_index(owner: address, index: int): int {
+    require(index >= 0, "bad index")
+    require(index < self.balance_of[owner], "index out of bounds")
+    let key = concat(to_string(owner), concat(":", to_string(index)))
+    return self.owner_tokens[key]
+  }
+
+  view fn get_admin(): address {
+    return self.admin
+  }
+
+  view fn is_paused(): int {
+    return self.paused
+  }
+
+  // ── Royalty View ──
+
+  view fn royalty_info(token_id: int, sale_price: int): int {
+    _require_token_exists(token_id)
+    let receiver = self.royalty_receiver[token_id]
+    let bps = self.royalty_bps[token_id]
+    if receiver == "" {
+      bps = self.default_royalty_bps
+    }
+    let amount = sale_price * bps / 10000
+    return amount
+  }
+
+  view fn royalty_receiver_of(token_id: int): address {
+    _require_token_exists(token_id)
+    let receiver = self.royalty_receiver[token_id]
+    if receiver == "" {
+      return self.default_royalty_receiver
+    }
+    return receiver
+  }
+}
